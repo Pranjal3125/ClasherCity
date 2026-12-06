@@ -1,20 +1,55 @@
-name: Build ClasherCity
+name: Maven build
 on:
   push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clashercity-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - name: Build
-        run: mvn -U clean package
-      - uses: actions/upload-artifact@v4
+
+      - name: Build and test plugin
+        run: mvn --batch-mode --no-transfer-progress clean package
+
+      - name: Verify shaded plugin JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          JAR="$(find target -maxdepth 1 -type f -name 'ClasherCity-*.jar' ! -name 'original-*' | head -n 1)"
+          if [[ -z "$JAR" ]]; then
+            echo "No ClasherCity JAR was produced."
+            exit 1
+          fi
+          jar tf "$JAR" | grep -Fxq 'plugin.yml'
+          jar tf "$JAR" | grep -Fxq 'network/clasher/clashercity/ClasherCityPlugin.class'
+          unzip -p "$JAR" plugin.yml | grep -Fq 'main: network.clasher.clashercity.ClasherCityPlugin'
+          printf 'Verified artifact: %s\n' "$JAR"
+
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: ClasherCity-1.0.0
-          path: target/ClasherCity-1.0.0.jar
+          name: ClasherCity-jar
+          path: |
+            target/ClasherCity-*.jar
+            !target/original-*.jar
+          if-no-files-found: error
+          retention-days: 14
