@@ -69,6 +69,22 @@ final class ClasherCityCoreLogicTest {
     }
 
     @Test
+    void formatRewardCommandHandlesNullBlankLeadingSlashAndPlaceholders() {
+        UUID id = UUID.fromString("11111111-2222-3333-4444-555555555555");
+        assertNull(ClasherCityPlugin.formatRewardCommand(null, "Alice", id, "A-01", 1));
+        assertNull(ClasherCityPlugin.formatRewardCommand("   ", "Alice", id, "A-01", 1));
+        assertNull(ClasherCityPlugin.formatRewardCommand("  /   ", "Alice", id, "A-01", 1));
+        assertEquals(
+                "eco give Alice 5000",
+                ClasherCityPlugin.formatRewardCommand("  /  eco give {player} 5000  ", "Alice", id, "A-01", 1)
+        );
+        assertEquals(
+                "broadcast 11111111-2222-3333-4444-555555555555 A-01 #2",
+                ClasherCityPlugin.formatRewardCommand("broadcast {uuid} {plot} #{rank}", "Alice", id, "A-01", 2)
+        );
+    }
+
+    @Test
     void setupAbandonCleansTournamentEntryAndPreservesHistory(@TempDir Path tempDir) throws Exception {
         try (CityDatabase db = new CityDatabase(tempDir.resolve("lifecycle.db").toFile())) {
             String firstTourney = db.startNewTournament("Cup 1");

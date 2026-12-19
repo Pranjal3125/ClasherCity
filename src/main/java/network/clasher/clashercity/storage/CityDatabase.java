@@ -495,6 +495,9 @@ public final class CityDatabase implements AutoCloseable {
             weightTotal = 100.0;
         }
 
+        double playerRatio = playerWeight / weightTotal;
+        double judgeRatio = judgeWeight / weightTotal;
+
         List<ResultRow> result = new ArrayList<>();
         for (Plot plot : owned) {
             String key = plot.id().toLowerCase(Locale.ROOT);
@@ -502,7 +505,7 @@ public final class CityDatabase implements AutoCloseable {
             double playerScore = totalVotes == 0 ? 0.0 : (votes * 100.0 / totalVotes);
             List<Integer> totals = judgeTotals.getOrDefault(key, List.of());
             double judgeScore = totals.isEmpty() ? 0.0 : totals.stream().mapToInt(Integer::intValue).average().orElse(0.0);
-            double finalScore = ((playerScore * playerWeight) + (judgeScore * judgeWeight)) / weightTotal;
+            double finalScore = (playerScore * playerRatio) + (judgeScore * judgeRatio);
             result.add(new ResultRow(plot.id(), plot.ownerUuid(), plot.ownerName(), votes, playerScore, judgeScore, finalScore));
         }
 

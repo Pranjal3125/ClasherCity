@@ -227,6 +227,14 @@ final class CityDatabaseTest {
                 assertTrue(Double.isFinite(row.finalScore()), "Final score must remain finite with NaN/Inf weights");
                 assertEquals(25.0, row.finalScore(), 0.01); // 50/50 fallback: 0.5*50 + 0.5*0
             }
+
+            // Extreme finite weight (Double.MAX_VALUE) must not overflow numerator to Infinity
+            List<ResultRow> extremeWeights = db.calculateResults(1, Double.MAX_VALUE, 0.0);
+            assertEquals(2, extremeWeights.size());
+            for (ResultRow row : extremeWeights) {
+                assertTrue(Double.isFinite(row.finalScore()), "Final score must not overflow with Double.MAX_VALUE weight");
+                assertEquals(50.0, row.finalScore(), 0.01);
+            }
         }
     }
 }

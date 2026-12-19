@@ -460,6 +460,10 @@ public final class ClasherCityPlugin extends JavaPlugin {
         return plot != null && plot.isOwned() && plot.ownerUuid().equals(player.getUniqueId().toString());
     }
 
+    public boolean isBuildingPhase() {
+        return db != null && db.phase() == Phase.BUILDING;
+    }
+
     public boolean mayBuild(Player player, Location location) {
         if (player.hasPermission("clashercity.bypass")) return true;
         if (!worldService.isCityWorld(location.getWorld())) return true;
@@ -986,11 +990,37 @@ public final class ClasherCityPlugin extends JavaPlugin {
         }
     }
 
+    static String formatRewardCommand(String raw, String playerName, UUID playerId, String plotId, int rank) {
+        if (raw == null) return null;
+        String safeName = Objects.requireNonNullElse(playerName, "");
+        String safeUuid = playerId == null ? "" : playerId.toString();
+        String safePlot = Objects.requireNonNullElse(plotId, "");
+        String cmd = raw.replace("{player}", safeName)
+                .replace("{uuid}", safeUuid)
+                .replace("{plot}", safePlot)
+                .replace("{rank}", Integer.toString(rank))
+                .trim();
+        if (cmd.startsWith("/")) {
+            cmd = cmd.substring(1).trim();
+        }
+        return cmd.isBlank() ? null : cmd;
+    }
+
     public void queueAndDeliverRewards(List<ResultRow> results) throws SQLException {
         String[] paths = {"rewards.first-commands", "rewards.second-commands", "rewards.third-commands"};
         for (int i = 0; i < Math.min(3, results.size()); i++) {
             ResultRow row = results.get(i);
-            UUID ownerId = UUID.fromString(row.ownerUuid());
+            UUID ownerId;
+            try {
+                if (row.ownerUuid() == null || row.ownerUuid().isBlank()) {
+                    getLogger().warning("Skipping reward for rank " + (i + 1) + " plot " + row.plotId() + ": missing owner UUID.");
+                    continue;
+                }
+                ownerId = UUID.fromString(row.ownerUuid());
+            } catch (IllegalArgumentException ex) {
+                getLogger().warning("Skipping reward for rank " + (i + 1) + " plot " + row.plotId() + ": invalid owner UUID '" + row.ownerUuid() + "'.");
+                continue;
+            }
             List<String> cmds = getConfig().getStringList(paths[i]);
             if (cmds.isEmpty()) {
                 db.queueRewardWithStatus(ownerId, row.ownerName(), i + 1, row.plotId(), "REVIEW");
@@ -1019,18 +1049,13 @@ public final class ClasherCityPlugin extends JavaPlugin {
                 }
                 boolean dispatched = true;
                 for (String raw : cmds) {
-                    if (raw == null) {
+                    String cmd = formatRewardCommand(raw, player.getName(), player.getUniqueId(), pending.plotId(), pending.rank());
+                    if (cmd == null) {
                         dispatched = false;
                         continue;
                     }
-                    String cmd = raw.replace("{player}", player.getName())
-                            .replace("{uuid}", player.getUniqueId().toString())
-                            .replace("{plot}", pending.plotId())
-                            .replace("{rank}", Integer.toString(pending.rank()))
-                            .trim();
-                    if (cmd.startsWith("/")) cmd = cmd.substring(1);
                     try {
-                        if (cmd.isBlank() || !Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd)) dispatched = false;
+                        if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd)) dispatched = false;
                     } catch (RuntimeException ex) {
                         dispatched = false;
                         getLogger().warning("Reward command threw error for " + player.getName() + ": " + ex.getMessage());
