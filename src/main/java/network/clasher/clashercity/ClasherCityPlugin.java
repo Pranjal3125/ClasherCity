@@ -319,9 +319,16 @@ public final class ClasherCityPlugin extends JavaPlugin {
                 + FormatUtil.escape(FormatUtil.truncate(economy.getName(), 24)) + "</green>"));
     }
 
+    public static double validateAndNormalizePrice(double price) {
+        if (!Double.isFinite(price) || price < 0.0) {
+            throw new IllegalArgumentException("Price must be zero or greater.");
+        }
+        return price == 0.0 ? 0.0 : price;
+    }
+
     public void createPlotFromSelection(Player player, String id, double price) throws Exception {
         if (!worldService.isCityWorld(player.getWorld())) throw new IllegalArgumentException("You must be in the city world.");
-        if (price < 0 || !Double.isFinite(price)) throw new IllegalArgumentException("Price must be zero or greater.");
+        price = validateAndNormalizePrice(price);
         FormatUtil.validateId(id);
         if (id.equalsIgnoreCase("auto")) throw new IllegalArgumentException("Plot ID 'auto' is reserved.");
 
@@ -1012,6 +1019,10 @@ public final class ClasherCityPlugin extends JavaPlugin {
                 }
                 boolean dispatched = true;
                 for (String raw : cmds) {
+                    if (raw == null) {
+                        dispatched = false;
+                        continue;
+                    }
                     String cmd = raw.replace("{player}", player.getName())
                             .replace("{uuid}", player.getUniqueId().toString())
                             .replace("{plot}", pending.plotId())

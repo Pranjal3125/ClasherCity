@@ -197,4 +197,36 @@ final class CityDatabaseTest {
             assertEquals(List.of(7, 19), reopened.getMapViewIds());
         }
     }
+
+    @Test
+    void orphanVotesDoNotDeflateActivePlayerScoresAndNonFiniteWeightsFallBack(@TempDir Path tempDir) throws Exception {
+        try (CityDatabase db = new CityDatabase(tempDir.resolve("orphan-votes.db").toFile())) {
+            db.startNewTournament("Clean Score Cup");
+            UUID alice = UUID.randomUUID();
+            UUID bob = UUID.randomUUID();
+            db.insertPlot(new Plot("A-01", "clasher_city", 0, 0, 9, 9, 100.0, alice.toString(), "Alice"));
+            db.insertPlot(new Plot("A-02", "clasher_city", 10, 0, 19, 9, 100.0, bob.toString(), "Bob"));
+            db.addTournamentEntry("A-01", alice, "Alice");
+            db.addTournamentEntry("A-02", bob, "Bob");
+
+            // 1 valid vote for A-01, 1 valid vote for A-02, plus 2 orphan votes for an abandoned/non-entered plot
+            db.recordVote(UUID.randomUUID(), "V1", "A-01");
+            db.recordVote(UUID.randomUUID(), "V2", "A-02");
+            db.recordVote(UUID.randomUUID(), "V3", "ABANDONED-99");
+            db.recordVote(UUID.randomUUID(), "V4", "ABANDONED-99");
+
+            List<ResultRow> results = db.calculateResults(1, 100.0, 0.0);
+            assertEquals(2, results.size());
+            assertEquals(50.0, results.get(0).playerScore(), 0.01, "Orphan votes must not deflate valid playerScore percentages");
+            assertEquals(50.0, results.get(1).playerScore(), 0.01);
+
+            // Non-finite weights (NaN / Infinity) must produce finite fallback scores, never NaN
+            List<ResultRow> nanWeights = db.calculateResults(1, Double.NaN, Double.POSITIVE_INFINITY);
+            assertEquals(2, nanWeights.size());
+            for (ResultRow row : nanWeights) {
+                assertTrue(Double.isFinite(row.finalScore()), "Final score must remain finite with NaN/Inf weights");
+                assertEquals(25.0, row.finalScore(), 0.01); // 50/50 fallback: 0.5*50 + 0.5*0
+            }
+        }
+    }
 }

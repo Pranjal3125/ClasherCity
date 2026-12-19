@@ -460,16 +460,18 @@ public final class CityDatabase implements AutoCloseable {
 
         String tid = tournamentId();
         Map<String, Integer> voteCounts = new HashMap<>();
-        int totalVotes = 0;
         try (PreparedStatement ps = db.prepareStatement("SELECT plot_id,COUNT(*) AS n FROM votes WHERE tournament_id=? GROUP BY plot_id")) {
             ps.setString(1, tid);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     int n = rs.getInt("n");
                     voteCounts.merge(rs.getString("plot_id").toLowerCase(Locale.ROOT), n, Integer::sum);
-                    totalVotes += n;
                 }
             }
+        }
+        int totalVotes = 0;
+        for (Plot plot : owned) {
+            totalVotes += voteCounts.getOrDefault(plot.id().toLowerCase(Locale.ROOT), 0);
         }
 
         Map<String, List<Integer>> judgeTotals = new HashMap<>();
@@ -484,10 +486,10 @@ public final class CityDatabase implements AutoCloseable {
             }
         }
 
-        playerWeight = Math.max(0.0, playerWeight);
-        judgeWeight = Math.max(0.0, judgeWeight);
+        playerWeight = (Double.isFinite(playerWeight) && playerWeight > 0.0) ? playerWeight : 0.0;
+        judgeWeight = (Double.isFinite(judgeWeight) && judgeWeight > 0.0) ? judgeWeight : 0.0;
         double weightTotal = playerWeight + judgeWeight;
-        if (weightTotal <= 0) {
+        if (weightTotal <= 0.0 || !Double.isFinite(weightTotal)) {
             playerWeight = 50.0;
             judgeWeight = 50.0;
             weightTotal = 100.0;

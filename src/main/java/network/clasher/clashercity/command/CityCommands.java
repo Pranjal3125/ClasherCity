@@ -209,7 +209,7 @@ public final class CityCommands implements CommandExecutor, TabCompleter {
                         sender.sendMessage(plugin.msg("<red>Invalid price: '" + FormatUtil.escape(args[2]) + "'.</red>"));
                         return;
                     }
-                    if (price < 0 || !Double.isFinite(price)) throw new IllegalArgumentException("Price must be zero or greater.");
+                    price = ClasherCityPlugin.validateAndNormalizePrice(price);
                     sender.sendMessage(plugin.msg(db.updatePlotPrice(args[1], price) ? "<green>Price updated.</green>" : "<red>Plot not found.</red>"));
                 }
                 case "deleteplot" -> {

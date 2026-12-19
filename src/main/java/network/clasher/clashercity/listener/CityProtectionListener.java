@@ -28,12 +28,15 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.block.BlockFertilizeEvent;
 import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.block.BlockIgniteEvent;
 import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockSpreadEvent;
+import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
@@ -288,6 +291,49 @@ public final class CityProtectionListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onSignChange(SignChangeEvent event) {
+        if (worldService.isCityWorld(event.getBlock().getWorld())
+                && !plugin.mayBuild(event.getPlayer(), event.getBlock().getLocation())) {
+            event.setCancelled(true);
+            event.getPlayer().sendMessage(plugin.msg("<red>You can only edit signs on your own entered plot during the BUILDING phase.</red>"));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockSpread(BlockSpreadEvent event) {
+        if (!worldService.isCityWorld(event.getBlock().getWorld())
+                && !worldService.isCityWorld(event.getSource().getWorld())) {
+            return;
+        }
+        Plot source = plugin.plotAt(event.getSource().getLocation());
+        Plot target = plugin.plotAt(event.getBlock().getLocation());
+        if (source == null || target == null || !source.id().equalsIgnoreCase(target.id())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockFertilize(BlockFertilizeEvent event) {
+        if (!worldService.isCityWorld(event.getBlock().getWorld())) return;
+        Plot origin = plugin.plotAt(event.getBlock().getLocation());
+        if (origin == null) {
+            event.setCancelled(true);
+            return;
+        }
+        if (event.getPlayer() != null && !plugin.mayBuild(event.getPlayer(), event.getBlock().getLocation())) {
+            event.setCancelled(true);
+            return;
+        }
+        event.getBlocks().removeIf(state -> {
+            Plot target = plugin.plotAt(state.getLocation());
+            return target == null || !target.id().equalsIgnoreCase(origin.id());
+        });
+        if (event.getBlocks().isEmpty()) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onStructureGrow(StructureGrowEvent event) {
         if (!worldService.isCityWorld(event.getWorld())) return;
         Plot origin = plugin.plotAt(event.getLocation());
@@ -342,7 +388,7 @@ public final class CityProtectionListener implements Listener {
                 return;
             }
         } else if (event.getEntity() instanceof Player player) {
-            if (player.hasPermission("clashercity.bypass") || plugin.isPlotOwner(player, event.getBlock().getLocation())) {
+            if (plugin.mayBuild(player, event.getBlock().getLocation())) {
                 return;
             }
         }

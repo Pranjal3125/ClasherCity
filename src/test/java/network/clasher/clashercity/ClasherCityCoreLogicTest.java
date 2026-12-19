@@ -1,5 +1,6 @@
 package network.clasher.clashercity;
 
+import network.clasher.clashercity.listener.CityProtectionListener;
 import network.clasher.clashercity.map.CityMapRenderer;
 import network.clasher.clashercity.model.Phase;
 import network.clasher.clashercity.model.Plot;
@@ -8,6 +9,9 @@ import network.clasher.clashercity.util.FormatUtil;
 import org.bukkit.Statistic;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.block.BlockFertilizeEvent;
+import org.bukkit.event.block.BlockSpreadEvent;
+import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.map.MapView;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -49,6 +53,19 @@ final class ClasherCityCoreLogicTest {
         assertNotNull(ClasherCityPlugin.class.getMethod("reloadPluginConfig", CommandSender.class));
         assertNotNull(ClasherCityPlugin.class.getMethod("clearPlayerSession", UUID.class));
         assertNotNull(ClasherCityPlugin.class.getMethod("handleMapInitialize", MapView.class));
+        assertNotNull(CityProtectionListener.class.getMethod("onSignChange", SignChangeEvent.class));
+        assertNotNull(CityProtectionListener.class.getMethod("onBlockSpread", BlockSpreadEvent.class));
+        assertNotNull(CityProtectionListener.class.getMethod("onBlockFertilize", BlockFertilizeEvent.class));
+    }
+
+    @Test
+    void priceValidationNormalizesNegativeZeroAndRejectsInvalidValues() {
+        double normalized = ClasherCityPlugin.validateAndNormalizePrice(-0.0);
+        assertEquals(0L, Double.doubleToRawLongBits(normalized), "-0.0 must normalize to positive +0.0");
+        assertEquals(250.5, ClasherCityPlugin.validateAndNormalizePrice(250.5), 0.0001);
+        assertThrows(IllegalArgumentException.class, () -> ClasherCityPlugin.validateAndNormalizePrice(-0.01));
+        assertThrows(IllegalArgumentException.class, () -> ClasherCityPlugin.validateAndNormalizePrice(Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> ClasherCityPlugin.validateAndNormalizePrice(Double.POSITIVE_INFINITY));
     }
 
     @Test
