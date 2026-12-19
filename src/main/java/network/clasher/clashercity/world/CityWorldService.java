@@ -184,9 +184,11 @@ public final class CityWorldService {
     public boolean teleportToPlot(Player player, Plot plot) {
         World world = Bukkit.getWorld(plot.world());
         if (world == null) return false;
-        int x = (plot.minX() + plot.maxX()) / 2;
-        int z = (plot.minZ() + plot.maxZ()) / 2;
-        Location target = new Location(world, x + 0.5, world.getHighestBlockYAt(x, z) + 1.0, z + 0.5);
+        int x = (int) Math.floorDiv((long) plot.minX() + (long) plot.maxX(), 2L);
+        int z = (int) Math.floorDiv((long) plot.minZ() + (long) plot.maxZ(), 2L);
+        int y = Math.max(world.getMinHeight() + 1, world.getHighestBlockYAt(x, z) + 1);
+        Location target = new Location(world, x + 0.5, y, z + 0.5);
+        player.leaveVehicle();
         player.teleport(target);
         return true;
     }

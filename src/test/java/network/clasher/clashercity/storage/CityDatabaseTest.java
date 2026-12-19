@@ -8,8 +8,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -24,13 +28,18 @@ final class CityDatabaseTest {
             assertEquals(Phase.REGISTRATION, db.phase());
             assertEquals("Spring Cup", db.tournamentName());
 
-            // Insert two non-overlapping plots and one road area
+            // Insert two non-overlapping plots and one flush-adjacent road area (BUG-01)
             db.insertPlot(new Plot("A-01", "clasher_city", 0, 0, 15, 15, 1000.0, null, null));
             db.insertPlot(new Plot("A-02", "clasher_city", 20, 0, 35, 15, 1500.0, null, null));
+            assertFalse(db.overlapsAny("clasher_city", 16, 0, 19, 15));
             db.insertArea(new Area("ROAD-01", "clasher_city", "ROAD", 16, 0, 19, 15));
 
             assertTrue(db.plotExists("a-01"));
+            assertTrue(db.areaExists("road-01"));
+            assertFalse(db.areaExists("missing-area"));
             assertTrue(db.overlapsAny("clasher_city", 10, 10, 22, 12)); // overlaps A-01 + ROAD-01 + A-02
+            assertTrue(db.overlapsAny("clasher_city", 15, 0, 15, 15));  // shared-block edge overlap
+            assertFalse(db.overlapsAny("clasher_city", 36, 0, 45, 15)); // flush adjacent to A-02
             assertFalse(db.overlapsAny("clasher_city", 50, 50, 65, 65));
 
             Plot hit = db.plotAt("clasher_city", 5, 5);
@@ -50,9 +59,11 @@ final class CityDatabaseTest {
             UUID voter1 = UUID.randomUUID();
             UUID voter2 = UUID.randomUUID();
             UUID voter3 = UUID.randomUUID();
+            assertNull(db.getVotedPlotId(voter1));
             db.recordVote(voter1, "Voter1", "A-01");
             db.recordVote(voter2, "Voter2", "A-01");
             db.recordVote(voter3, "Voter3", "A-02");
+            assertEquals("A-01", db.getVotedPlotId(voter1));
             // Duplicate vote by voter1 must fail unique constraint
             assertThrows(SQLException.class, () -> db.recordVote(voter1, "Voter1", "A-02"));
 
@@ -60,6 +71,7 @@ final class CityDatabaseTest {
             UUID judge = UUID.randomUUID();
             db.addJudge(judge, "Judge1");
             assertTrue(db.isJudge(judge));
+            assertEquals(List.of("Judge1"), db.getJudgeNames());
             db.saveScore(judge, "A-02", "creativity", 22);
             db.saveScore(judge, "A-02", "exterior", 23);
             db.saveScore(judge, "A-02", "interior", 18);
@@ -91,6 +103,98 @@ final class CityDatabaseTest {
             assertEquals(1, db.pendingRewards(alice).size());
             db.markRewardStatus(db.tournamentId(), alice, 1, "DELIVERED");
             assertEquals(0, db.pendingRewards(alice).size());
+        }
+    }
+
+    @Test
+    void manualWinnerOverridesDoNotShiftEarlierRanks(@TempDir Path tempDir) throws Exception {
+        try (CityDatabase db = new CityDatabase(tempDir.resolve("podium-override.db").toFile())) {
+            db.startNewTournament("Podium Cup");
+            UUID u1 = UUID.randomUUID(), u2 = UUID.randomUUID(), u3 = UUID.randomUUID();
+            db.insertPlot(new Plot("P1", "clasher_city", 0, 0, 9, 9, 100.0, u1.toString(), "One"));
+            db.insertPlot(new Plot("P2", "clasher_city", 10, 0, 19, 9, 100.0, u2.toString(), "Two"));
+            db.insertPlot(new Plot("P3", "clasher_city", 20, 0, 29, 9, 100.0, u3.toString(), "Three"));
+            db.addTournamentEntry("P1", u1, "One");
+            db.addTournamentEntry("P2", u2, "Two");
+            db.addTournamentEntry("P3", u3, "Three");
+
+            UUID judge = UUID.randomUUID();
+            db.addJudge(judge, "Judge");
+            db.saveScore(judge, "P1", "c1", 90);
+            db.saveScore(judge, "P2", "c1", 70);
+            db.saveScore(judge, "P3", "c1", 50);
+
+            // Default order: [P1, P2, P3]. Force winner_2=P3 and winner_3=P1 -> must yield [P2, P3, P1]
+            db.setMeta("winner_2", "P3");
+            db.setMeta("winner_3", "P1");
+            List<ResultRow> results = db.calculateResults(1, 0.0, 100.0);
+            assertEquals(List.of("P2", "P3", "P1"), results.stream().map(ResultRow::plotId).toList());
+        }
+    }
+
+    @Test
+    void removeJudgeDeletesScoresCaseInsensitiveAggregationAndClampsWeights(@TempDir Path tempDir) throws Exception {
+        try (CityDatabase db = new CityDatabase(tempDir.resolve("judges.db").toFile())) {
+            db.startNewTournament("Judge Cup");
+            UUID u1 = UUID.randomUUID(), u2 = UUID.randomUUID();
+            db.insertPlot(new Plot("P-01", "clasher_city", 0, 0, 9, 9, 100.0, u1.toString(), "Alice"));
+            db.insertPlot(new Plot("P-02", "clasher_city", 10, 0, 19, 9, 100.0, u2.toString(), "Bob"));
+            db.addTournamentEntry("P-01", u1, "Alice");
+            db.addTournamentEntry("P-02", u2, "Bob");
+
+            // Case-variant vote
+            db.recordVote(UUID.randomUUID(), "Voter", "p-01");
+
+            UUID j1 = UUID.randomUUID();
+            UUID j2 = UUID.randomUUID();
+            db.addJudge(j1, "RogueJudge");
+            db.addJudge(j2, "FairJudge");
+            db.saveScore(j1, "p-02", "c1", 100);
+            db.saveScore(j2, "p-01", "c1", 80);
+            db.saveScore(j2, "p-02", "c1", 40);
+
+            // Remove j1: their 100-point score on p-02 must be purged!
+            db.removeJudge(j1);
+            assertFalse(db.isJudge(j1));
+            assertEquals(List.of("FairJudge"), db.getJudgeNames());
+
+            // Negative player weight clamps to 0.0
+            List<ResultRow> results = db.calculateResults(1, -25.0, 50.0);
+            assertEquals("P-01", results.get(0).plotId());
+            assertEquals(1, results.get(0).votes());
+            assertEquals(80.0, results.get(0).judgeScore(), 0.01);
+            assertEquals(80.0, results.get(0).finalScore(), 0.01);
+            assertEquals("P-02", results.get(1).plotId());
+            assertEquals(40.0, results.get(1).judgeScore(), 0.01);
+        }
+    }
+
+    @Test
+    void persistsMapViewIdsAndConfiguresPragmasAndIndexes(@TempDir Path tempDir) throws Exception {
+        var dbFile = tempDir.resolve("persist.db").toFile();
+        try (CityDatabase db = new CityDatabase(dbFile)) {
+            db.registerMapViewId(7);
+            db.registerMapViewId(7);
+            db.registerMapViewId(19);
+            assertEquals(List.of(7, 19), db.getMapViewIds());
+
+            try (Statement st = db.connection().createStatement()) {
+                try (ResultSet rs = st.executeQuery("PRAGMA busy_timeout")) {
+                    assertTrue(rs.next());
+                    assertEquals(5000, rs.getInt(1));
+                }
+                Set<String> indexes = new HashSet<>();
+                try (ResultSet rs = st.executeQuery("SELECT name FROM sqlite_master WHERE type='index'")) {
+                    while (rs.next()) indexes.add(rs.getString(1));
+                }
+                assertTrue(indexes.contains("idx_plots_world"));
+                assertTrue(indexes.contains("idx_plots_owner_uuid"));
+                assertTrue(indexes.contains("idx_votes_tournament_plot"));
+            }
+        }
+        // Reopen DB to verify map_view_ids survived restart
+        try (CityDatabase reopened = new CityDatabase(dbFile)) {
+            assertEquals(List.of(7, 19), reopened.getMapViewIds());
         }
     }
 }

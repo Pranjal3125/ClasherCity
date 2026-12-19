@@ -6,7 +6,19 @@ import network.clasher.clashercity.world.CityWorldService;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.Directional;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.EnderCrystal;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.FallingBlock;
+import org.bukkit.entity.Hanging;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
+import org.bukkit.entity.TNTPrimed;
+import org.bukkit.entity.Vehicle;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -14,28 +26,38 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockBurnEvent;
+import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.block.BlockIgniteEvent;
+import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.entity.EntityPlaceEvent;
 import org.bukkit.event.hanging.HangingBreakByEntityEvent;
 import org.bukkit.event.hanging.HangingPlaceEvent;
+import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerBucketFillEvent;
+import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.MapInitializeEvent;
+import org.bukkit.event.vehicle.VehicleDestroyEvent;
+import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 
 /**
  * Enforces city-world plot ownership, tournament building phase rules, selection wand input,
- * anti-grief protections, and login reward delivery.
+ * anti-grief protections, map persistence, and login reward delivery.
  */
 public final class CityProtectionListener implements Listener {
     private final ClasherCityPlugin plugin;
@@ -53,6 +75,17 @@ public final class CityProtectionListener implements Listener {
                 && item.getItemMeta().getPersistentDataContainer().has(keyWand, PersistentDataType.BYTE);
     }
 
+    private static Player resolvePlayerAttacker(Entity source) {
+        if (source instanceof Player player) return player;
+        if (source instanceof Projectile projectile && projectile.getShooter() instanceof Player shooter) {
+            return shooter;
+        }
+        if (source instanceof TNTPrimed tnt && tnt.getSource() instanceof Player igniter) {
+            return igniter;
+        }
+        return null;
+    }
+
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
@@ -62,7 +95,17 @@ public final class CityProtectionListener implements Listener {
         }, 40L);
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        plugin.clearPlayerSession(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler
+    public void onMapInitialize(MapInitializeEvent event) {
+        plugin.handleMapInitialize(event.getMap());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onSelectionWand(PlayerInteractEvent event) {
         if (!isWand(event.getItem())) return;
         if (event.getHand() == EquipmentSlot.OFF_HAND) return;
@@ -90,6 +133,18 @@ public final class CityProtectionListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockMultiPlace(BlockMultiPlaceEvent event) {
+        if (!worldService.isCityWorld(event.getBlock().getWorld())) return;
+        for (BlockState state : event.getReplacedBlockStates()) {
+            if (!plugin.mayBuild(event.getPlayer(), state.getLocation())) {
+                event.setCancelled(true);
+                event.getPlayer().sendMessage(plugin.msg("<red>You can only build on your own entered plot during the BUILDING phase.</red>"));
+                return;
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
         if (worldService.isCityWorld(event.getBlock().getWorld())
                 && !plugin.mayBuild(event.getPlayer(), event.getBlock().getLocation())) {
@@ -101,11 +156,15 @@ public final class CityProtectionListener implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockInteract(PlayerInteractEvent event) {
         if (event.getClickedBlock() == null || !worldService.isCityWorld(event.getClickedBlock().getWorld())) return;
-        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
-        if (isWand(event.getItem())) return;
+        Action action = event.getAction();
+        if (action != Action.RIGHT_CLICK_BLOCK && action != Action.PHYSICAL) return;
+        if (action == Action.RIGHT_CLICK_BLOCK && isWand(event.getItem())) return;
         if (!event.getPlayer().hasPermission("clashercity.bypass")
                 && !plugin.isPlotOwner(event.getPlayer(), event.getClickedBlock().getLocation())) {
             event.setUseInteractedBlock(Event.Result.DENY);
+            if (action == Action.PHYSICAL) {
+                event.setCancelled(true);
+            }
         }
     }
 
@@ -118,18 +177,66 @@ public final class CityProtectionListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityInteractAt(PlayerInteractAtEntityEvent event) {
+        if (worldService.isCityWorld(event.getRightClicked().getWorld())
+                && !plugin.mayBuild(event.getPlayer(), event.getRightClicked().getLocation())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onArmorStandManipulate(PlayerArmorStandManipulateEvent event) {
+        if (worldService.isCityWorld(event.getRightClicked().getWorld())
+                && !plugin.mayBuild(event.getPlayer(), event.getRightClicked().getLocation())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityDamageByEntity(EntityDamageByEntityEvent event) {
+        Entity target = event.getEntity();
+        if (!worldService.isCityWorld(target.getWorld())) return;
+        if (!(target instanceof ArmorStand || target instanceof Hanging
+                || target instanceof EnderCrystal || target instanceof Vehicle)) {
+            return;
+        }
+        Player attacker = resolvePlayerAttacker(event.getDamager());
+        if (attacker == null || !plugin.mayBuild(attacker, target.getLocation())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onVehicleDestroy(VehicleDestroyEvent event) {
+        if (!worldService.isCityWorld(event.getVehicle().getWorld())) return;
+        Player attacker = resolvePlayerAttacker(event.getAttacker());
+        if (attacker == null || !plugin.mayBuild(attacker, event.getVehicle().getLocation())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityPlace(EntityPlaceEvent event) {
+        if (!worldService.isCityWorld(event.getBlock().getWorld())) return;
+        Player player = event.getPlayer();
+        if (player == null || !plugin.mayBuild(player, event.getEntity().getLocation())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onHangingPlace(HangingPlaceEvent event) {
-        if (event.getPlayer() != null && worldService.isCityWorld(event.getBlock().getWorld())
-                && !plugin.mayBuild(event.getPlayer(), event.getBlock().getLocation())) {
+        if (!worldService.isCityWorld(event.getBlock().getWorld())) return;
+        if (event.getPlayer() == null || !plugin.mayBuild(event.getPlayer(), event.getBlock().getLocation())) {
             event.setCancelled(true);
         }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onHangingBreak(HangingBreakByEntityEvent event) {
-        if (event.getRemover() instanceof Player player
-                && worldService.isCityWorld(event.getEntity().getWorld())
-                && !plugin.mayBuild(player, event.getEntity().getLocation())) {
+        if (!worldService.isCityWorld(event.getEntity().getWorld())) return;
+        Player attacker = resolvePlayerAttacker(event.getRemover());
+        if (attacker == null || !plugin.mayBuild(attacker, event.getEntity().getLocation())) {
             event.setCancelled(true);
         }
     }
@@ -159,6 +266,40 @@ public final class CityProtectionListener implements Listener {
         Plot source = plugin.plotAt(event.getBlock().getLocation());
         Plot target = plugin.plotAt(event.getToBlock().getLocation());
         if (source == null || target == null || !source.id().equalsIgnoreCase(target.id())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockDispense(BlockDispenseEvent event) {
+        Block block = event.getBlock();
+        if (!worldService.isCityWorld(block.getWorld())) return;
+        Plot source = plugin.plotAt(block.getLocation());
+        BlockData data = block.getBlockData();
+        if (data instanceof Directional directional) {
+            Block targetBlock = block.getRelative(directional.getFacing());
+            Plot target = plugin.plotAt(targetBlock.getLocation());
+            if (source == null || target == null || !source.id().equalsIgnoreCase(target.id())) {
+                event.setCancelled(true);
+            }
+        } else if (source == null) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onStructureGrow(StructureGrowEvent event) {
+        if (!worldService.isCityWorld(event.getWorld())) return;
+        Plot origin = plugin.plotAt(event.getLocation());
+        if (origin == null) {
+            event.setCancelled(true);
+            return;
+        }
+        event.getBlocks().removeIf(state -> {
+            Plot target = plugin.plotAt(state.getLocation());
+            return target == null || !target.id().equalsIgnoreCase(origin.id());
+        });
+        if (event.getBlocks().isEmpty()) {
             event.setCancelled(true);
         }
     }
@@ -195,6 +336,16 @@ public final class CityProtectionListener implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onEntityChangeBlock(EntityChangeBlockEvent event) {
-        if (worldService.isCityWorld(event.getBlock().getWorld())) event.setCancelled(true);
+        if (!worldService.isCityWorld(event.getBlock().getWorld())) return;
+        if (event.getEntity() instanceof FallingBlock) {
+            if (plugin.plotAt(event.getBlock().getLocation()) != null) {
+                return;
+            }
+        } else if (event.getEntity() instanceof Player player) {
+            if (player.hasPermission("clashercity.bypass") || plugin.isPlotOwner(player, event.getBlock().getLocation())) {
+                return;
+            }
+        }
+        event.setCancelled(true);
     }
 }

@@ -6,7 +6,15 @@ PACKAGE CONTENTS
 - Paper plugin.yml and default config.yml
 - Windows (build.bat) and Linux/macOS (build.sh) build scripts
 - Hardened GitHub Actions Java 25 Maven build + JAR verification workflow
+- Full bug audit & regression mapping in docs/BUG_AUDIT_LOG.md (BUG-01..BUG-23)
 - README with installation, setup, commands, and pre-deployment checklist
+
+AUDIT & VERIFICATION NOTES (1.1.0)
+- Audited and fixed BUG-01 through BUG-23 across core storage, protection, economy, commands, GUIs, and 128x128 map rendering.
+- Refreshed all 7 inventory GUIs (CityGui), chat cards/help/leaderboard (<= 54 visible chars), and 128x128 physical map rendering (CityMapRenderer).
+- Added unit/integration regression coverage in FormatUtilTest, CityDatabaseTest, ClasherCityCoreLogicTest, CityGuiTest, CityMapRendererTest, CityAcceptanceTest, and ChallengeRegressionTest.
+- Verified 2026-12-19 with JDK 25.0.5 + Maven 3.9.9: `mvn --batch-mode clean package` -> BUILD SUCCESS, 43/43 JUnit 5 tests passing (0 failures, 0 errors, 0 skipped), shaded target/ClasherCity-1.1.0.jar produced (bundles sqlite-jdbc 3.50.3.0).
+- Live Paper/WorldGuard/Vault server smoke test is still pending; complete it on a staging server before production use.
 
 BUILD REQUIREMENTS
 - JDK 25

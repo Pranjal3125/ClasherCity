@@ -27,6 +27,9 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.MapMeta;
+import org.bukkit.map.MapRenderer;
+import org.bukkit.map.MapView;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
@@ -35,6 +38,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.io.File;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -82,6 +86,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
             worldService.ensureGlobalRegion(world);
             worldService.restoreRegions(db);
             mapRenderer = new CityMapRenderer(db);
+            restoreMapViews();
         } catch (Exception ex) {
             getLogger().severe("Startup failed: " + ex.getMessage());
             ex.printStackTrace();
@@ -131,6 +136,14 @@ public final class ClasherCityPlugin extends JavaPlugin {
 
     public CityCommands commands() { return commands; }
 
+    public CityMapRenderer mapRenderer() { return mapRenderer; }
+
+    public int maxPlotsPerPlayer() {
+        return getConfig().getBoolean("plots.allow-multiple", true)
+                ? Math.max(1, getConfig().getInt("plots.max-per-player", 2))
+                : 1;
+    }
+
     public Component msg(String body) {
         return FormatUtil.prefixed(getConfig().getString("messages.prefix", "&8[&6ClasherCity&8] "), body);
     }
@@ -141,6 +154,96 @@ public final class ClasherCityPlugin extends JavaPlugin {
 
     public void setSelectionCorner(UUID playerId, int index, Location location) {
         selections.computeIfAbsent(playerId, k -> new Location[2])[index] = location;
+    }
+
+    public void clearPlayerSession(UUID playerId) {
+        selections.remove(playerId);
+        if (gui != null) {
+            gui.handleQuit(playerId);
+        }
+    }
+
+    public void reloadPluginConfig(CommandSender sender) {
+        reloadConfig();
+        int rubricTotal = scoreCategories().values().stream().mapToInt(Integer::intValue).sum();
+        if (rubricTotal != 100) {
+            sender.sendMessage(msg("<yellow>Warning: judging.categories total is " + rubricTotal + " (recommended: 100).</yellow>"));
+        }
+        World world = worldService.cityWorld();
+        if (world != null) {
+            try {
+                worldService.ensureGlobalRegion(world);
+            } catch (Exception ex) {
+                getLogger().warning("Could not re-apply global WorldGuard region on reload: " + ex.getMessage());
+            }
+        }
+        if (mapRenderer != null) {
+            mapRenderer.invalidate();
+        }
+        sender.sendMessage(msg("<green>Configuration reloaded.</green>"));
+    }
+
+    public boolean handleMapInitialize(MapView view) {
+        if (view == null || db == null || mapRenderer == null) return false;
+        try {
+            int id = extractMapViewId(view);
+            if (db.getMapViewIds().contains(id)) {
+                attachRenderer(view);
+                return true;
+            }
+        } catch (SQLException ex) {
+            getLogger().warning("Could not check persisted map view ID: " + ex.getMessage());
+        }
+        return false;
+    }
+
+    private void restoreMapViews() {
+        try {
+            for (int viewId : db.getMapViewIds()) {
+                MapView view = findMapView(viewId);
+                if (view != null) {
+                    attachRenderer(view);
+                }
+            }
+        } catch (SQLException ex) {
+            getLogger().warning("Could not restore saved city map views: " + ex.getMessage());
+        }
+    }
+
+    private void attachRenderer(MapView view) {
+        if (view == null || mapRenderer == null) return;
+        for (MapRenderer renderer : new ArrayList<>(view.getRenderers())) {
+            view.removeRenderer(renderer);
+        }
+        view.setScale(MapView.Scale.CLOSEST);
+        view.setTrackingPosition(false);
+        view.addRenderer(mapRenderer);
+    }
+
+    @SuppressWarnings("deprecation")
+    private int extractMapViewId(MapView view) {
+        return view.getId();
+    }
+
+    @SuppressWarnings("deprecation")
+    private MapView findMapView(int id) {
+        return Bukkit.getMap(id);
+    }
+
+    private void giveOrDrop(Player player, ItemStack item) {
+        Map<Integer, ItemStack> leftover = player.getInventory().addItem(item);
+        if (!leftover.isEmpty()) {
+            for (ItemStack drop : leftover.values()) {
+                player.getWorld().dropItemNaturally(player.getLocation(), drop);
+            }
+            player.sendMessage(msg("<yellow>Inventory full — dropped item at your feet.</yellow>"));
+        }
+    }
+
+    private OfflinePlayer resolveCachedPlayer(String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null) return online;
+        return Bukkit.getOfflinePlayerIfCached(name);
     }
 
     // -------------------------------------------------------------------------
@@ -165,7 +268,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
             meta.getPersistentDataContainer().set(keyWand, PersistentDataType.BYTE, (byte) 1);
             wand.setItemMeta(meta);
         }
-        player.getInventory().addItem(wand);
+        giveOrDrop(player, wand);
         player.sendMessage(msg("<green>Selection wand given. Select two corners in the city world.</green>"));
     }
 
@@ -191,24 +294,35 @@ public final class ClasherCityPlugin extends JavaPlugin {
             player.sendMessage(msg("<red>City world is not loaded.</red>"));
             return;
         }
-        player.getInventory().addItem(mapRenderer.createMapItem(worldService.cityWorld()));
+        ItemStack mapItem = mapRenderer.createMapItem(worldService.cityWorld());
+        if (mapItem.getItemMeta() instanceof MapMeta meta && meta.hasMapView() && meta.getMapView() != null) {
+            try {
+                db.registerMapViewId(extractMapViewId(meta.getMapView()));
+            } catch (SQLException ex) {
+                getLogger().warning("Could not persist city map view ID: " + ex.getMessage());
+            }
+        }
+        giveOrDrop(player, mapItem);
         player.sendMessage(msg("<green>Physical city map given. Place it in an item frame at spawn.</green>"));
     }
 
     public void showAdminInfo(CommandSender sender) throws SQLException {
         World w = worldService.cityWorld();
-        sender.sendMessage(FormatUtil.mm("<gold><bold>ClasherCity</bold></gold> <dark_gray>|</dark_gray> <gray>World:</gray> <white>"
-                + (w == null ? "not loaded" : FormatUtil.escape(w.getName()))
-                + "</white> <dark_gray>|</dark_gray> <gray>Phase:</gray> <yellow>" + db.phase()
-                + "</yellow> <dark_gray>|</dark_gray> <gray>Plots:</gray> <white>" + db.getPlots().size()
-                + "</white> <dark_gray>|</dark_gray> <gray>Areas:</gray> <white>" + db.getAreas().size()
-                + "</white> <dark_gray>|</dark_gray> <gray>Economy:</gray> <green>" + FormatUtil.escape(economy.getName()) + "</green>"));
+        String worldLabel = w == null ? "not loaded" : FormatUtil.truncate(w.getName(), 20);
+        sender.sendMessage(FormatUtil.mm("<gold><bold>━━ ClasherCity Status ━━</bold></gold>"));
+        sender.sendMessage(FormatUtil.mm("<gray>World:</gray> <white>" + FormatUtil.escape(worldLabel)
+                + "</white> <dark_gray>•</dark_gray> <gray>Phase:</gray> <yellow>" + db.phase() + "</yellow>"));
+        sender.sendMessage(FormatUtil.mm("<gray>Plots:</gray> <white>" + db.getPlots().size()
+                + "</white> <dark_gray>•</dark_gray> <gray>Areas:</gray> <white>" + db.getAreas().size() + "</white>"));
+        sender.sendMessage(FormatUtil.mm("<gray>Economy:</gray> <green>"
+                + FormatUtil.escape(FormatUtil.truncate(economy.getName(), 24)) + "</green>"));
     }
 
     public void createPlotFromSelection(Player player, String id, double price) throws Exception {
         if (!worldService.isCityWorld(player.getWorld())) throw new IllegalArgumentException("You must be in the city world.");
         if (price < 0 || !Double.isFinite(price)) throw new IllegalArgumentException("Price must be zero or greater.");
         FormatUtil.validateId(id);
+        if (id.equalsIgnoreCase("auto")) throw new IllegalArgumentException("Plot ID 'auto' is reserved.");
 
         Location[] pair = selections.get(player.getUniqueId());
         if (pair == null || pair[0] == null || pair[1] == null) throw new IllegalArgumentException("Select two corners with the wand first.");
@@ -252,11 +366,17 @@ public final class ClasherCityPlugin extends JavaPlugin {
         FormatUtil.validateId(id);
         Location[] pair = selections.get(player.getUniqueId());
         if (pair == null || pair[0] == null || pair[1] == null) throw new IllegalArgumentException("Select two corners with the wand first.");
+        if (!worldService.isCityWorld(pair[0].getWorld()) || !worldService.isCityWorld(pair[1].getWorld())) {
+            throw new IllegalArgumentException("Both positions must be in the city world.");
+        }
 
         int minX = Math.min(pair[0].getBlockX(), pair[1].getBlockX());
         int maxX = Math.max(pair[0].getBlockX(), pair[1].getBlockX());
         int minZ = Math.min(pair[0].getBlockZ(), pair[1].getBlockZ());
         int maxZ = Math.max(pair[0].getBlockZ(), pair[1].getBlockZ());
+        int width = maxX - minX + 1, depth = maxZ - minZ + 1;
+        if (width < 1 || depth < 1) throw new IllegalArgumentException("Area selection must be at least 1x1.");
+        if (db.areaExists(id)) throw new IllegalArgumentException("An area with this ID already exists.");
         String worldName = worldService.cityWorld().getName();
         if (db.overlapsAny(worldName, minX, minZ, maxX, maxZ)) throw new IllegalArgumentException("Area overlaps another plot, road, or public area.");
 
@@ -282,6 +402,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
         Plot plot = db.getPlot(id);
         if (plot == null) throw new IllegalArgumentException("Plot not found.");
         if (plot.isOwned()) throw new IllegalArgumentException("Owned plots cannot be deleted. Ask the owner to abandon it first.");
+        if (db.isTournamentEntry(plot.id())) throw new IllegalArgumentException("Cannot delete a plot entered in the active tournament.");
         RegionManager manager = worldService.regionManager(worldService.cityWorld());
         String regionId = worldService.plotRegionId(plot.id());
         ProtectedRegion removedRegion = manager == null ? null : manager.getRegion(regionId);
@@ -290,10 +411,6 @@ public final class ClasherCityPlugin extends JavaPlugin {
         var conn = db.connection();
         try {
             conn.setAutoCommit(false);
-            try (PreparedStatement entry = conn.prepareStatement("DELETE FROM tournament_entries WHERE plot_id=?")) {
-                entry.setString(1, plot.id());
-                entry.executeUpdate();
-            }
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM plots WHERE id=? AND owner_uuid IS NULL")) {
                 ps.setString(1, plot.id());
                 if (ps.executeUpdate() != 1) throw new SQLException("Plot delete did not affect exactly one unowned plot.");
@@ -361,7 +478,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
             if (plot == null) { conn.rollback(); player.sendMessage(msg("<red>Plot not found.</red>")); return; }
             if (plot.isOwned()) { conn.rollback(); player.sendMessage(msg("<red>That plot is already sold.</red>")); return; }
 
-            int maxPlots = getConfig().getBoolean("plots.allow-multiple", true) ? getConfig().getInt("plots.max-per-player", 2) : 1;
+            int maxPlots = maxPlotsPerPlayer();
             if (db.countOwnedPlots(player.getUniqueId()) >= maxPlots) {
                 conn.rollback();
                 player.sendMessage(msg("<red>You have reached your plot limit of " + maxPlots + ".</red>"));
@@ -370,16 +487,20 @@ public final class ClasherCityPlugin extends JavaPlugin {
             RegionManager manager = worldService.regionManager(worldService.cityWorld());
             ProtectedRegion region = manager == null ? null : manager.getRegion(worldService.plotRegionId(plot.id()));
             if (region == null) { conn.rollback(); player.sendMessage(msg("<red>Plot protection is missing. Contact an admin.</red>")); return; }
-            if (!economy.has(player, plot.price())) {
-                conn.rollback();
-                player.sendMessage(msg("<red>Insufficient balance. Required: <yellow>" + FormatUtil.escape(economy.format(plot.price())) + "</yellow>.</red>"));
-                return;
-            }
-            var response = economy.withdrawPlayer(player, plot.price());
-            if (!response.transactionSuccess()) {
-                conn.rollback();
-                player.sendMessage(msg("<red>Payment failed: " + FormatUtil.escape(response.errorMessage) + "</red>"));
-                return;
+            boolean charged = false;
+            if (plot.price() > 0.0) {
+                if (!economy.has(player, plot.price())) {
+                    conn.rollback();
+                    player.sendMessage(msg("<red>Insufficient balance. Required: <yellow>" + FormatUtil.escape(economy.format(plot.price())) + "</yellow>.</red>"));
+                    return;
+                }
+                var response = economy.withdrawPlayer(player, plot.price());
+                if (!response.transactionSuccess()) {
+                    conn.rollback();
+                    player.sendMessage(msg("<red>Payment failed: " + FormatUtil.escape(response.errorMessage) + "</red>"));
+                    return;
+                }
+                charged = true;
             }
             boolean regionChanged = false;
             try {
@@ -412,12 +533,16 @@ public final class ClasherCityPlugin extends JavaPlugin {
                     region.getOwners().removePlayer(player.getUniqueId());
                     try { manager.saveChanges(); } catch (Exception ignored) {}
                 }
-                var refund = economy.depositPlayer(player, plot.price());
-                if (refund.transactionSuccess()) {
-                    player.sendMessage(msg("<yellow>Purchase failed. Your payment was refunded.</yellow>"));
+                if (charged) {
+                    var refund = economy.depositPlayer(player, plot.price());
+                    if (refund.transactionSuccess()) {
+                        player.sendMessage(msg("<yellow>Purchase failed. Your payment was refunded.</yellow>"));
+                    } else {
+                        player.sendMessage(msg("<red>Purchase failed and automatic refund also failed. Contact an admin immediately.</red>"));
+                        getLogger().severe("CRITICAL: refund failed for " + player.getName() + " after plot " + plot.id() + " rollback: " + refund.errorMessage);
+                    }
                 } else {
-                    player.sendMessage(msg("<red>Purchase failed and automatic refund also failed. Contact an admin immediately.</red>"));
-                    getLogger().severe("CRITICAL: refund failed for " + player.getName() + " after plot " + plot.id() + " rollback: " + refund.errorMessage);
+                    player.sendMessage(msg("<red>Plot claim failed and was rolled back.</red>"));
                 }
                 getLogger().warning("Plot purchase rolled back: " + ex.getMessage());
             }
@@ -446,6 +571,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
             ProtectedRegion region = manager == null ? null : manager.getRegion(worldService.plotRegionId(plot.id()));
             if (region == null) { player.sendMessage(msg("<red>Plot region is missing. Contact an admin.</red>")); return; }
 
+            boolean refundEnabled = getConfig().getBoolean("plots.refund-on-abandon", false);
             boolean ownerRemoved = region.getOwners().contains(player.getUniqueId());
             if (ownerRemoved) region.getOwners().removePlayer(player.getUniqueId());
             var conn = db.connection();
@@ -456,12 +582,18 @@ public final class ClasherCityPlugin extends JavaPlugin {
                     ps.setString(2, player.getUniqueId().toString());
                     if (ps.executeUpdate() != 1) throw new SQLException("Ownership update failed");
                 }
-                if (current == Phase.REGISTRATION) {
-                    try (PreparedStatement entry = conn.prepareStatement("DELETE FROM tournament_entries WHERE tournament_id=? AND plot_id=?")) {
-                        entry.setString(1, db.tournamentId());
-                        entry.setString(2, plot.id());
-                        entry.executeUpdate();
-                    }
+                try (PreparedStatement entry = conn.prepareStatement("DELETE FROM tournament_entries WHERE tournament_id=? AND lower(plot_id)=lower(?)")) {
+                    entry.setString(1, db.tournamentId());
+                    entry.setString(2, plot.id());
+                    entry.executeUpdate();
+                }
+                try (PreparedStatement tx = conn.prepareStatement("INSERT INTO transactions(plot_id,player_uuid,player_name,amount,kind) VALUES(?,?,?,?,?)")) {
+                    tx.setString(1, plot.id());
+                    tx.setString(2, player.getUniqueId().toString());
+                    tx.setString(3, player.getName());
+                    tx.setDouble(4, refundEnabled ? plot.price() : 0.0);
+                    tx.setString(5, refundEnabled ? "REFUND" : "ABANDON");
+                    tx.executeUpdate();
                 }
                 manager.saveChanges();
                 conn.commit();
@@ -475,7 +607,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
             } finally {
                 try { conn.setAutoCommit(true); } catch (SQLException ignored) {}
             }
-            if (getConfig().getBoolean("plots.refund-on-abandon", false)) {
+            if (refundEnabled && plot.price() > 0.0) {
                 var refund = economy.depositPlayer(player, plot.price());
                 if (!refund.transactionSuccess()) {
                     getLogger().severe("Refund failed for " + player.getName() + " plot " + plot.id() + ": " + refund.errorMessage);
@@ -503,7 +635,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
                 player.sendMessage(msg("<yellow>This plot is already entered in the current tournament.</yellow>"));
                 return;
             }
-            int maxEntries = getConfig().getBoolean("plots.allow-multiple", true) ? getConfig().getInt("plots.max-per-player", 2) : 1;
+            int maxEntries = maxPlotsPerPlayer();
             if (db.countTournamentEntries(player.getUniqueId()) >= maxEntries) {
                 player.sendMessage(msg("<red>You have reached the tournament entry limit of " + maxEntries + ".</red>"));
                 return;
@@ -519,11 +651,14 @@ public final class ClasherCityPlugin extends JavaPlugin {
         try {
             Plot p = db.getPlot(id);
             if (p == null) { player.sendMessage(msg("<red>Plot not found.</red>")); return; }
-            String owner = p.isOwned() ? p.ownerName() : "Available";
-            player.sendMessage(FormatUtil.mm("<gold>Plot <yellow>" + FormatUtil.escape(p.id()) + "</yellow></gold>"
-                    + " <dark_gray>|</dark_gray> <gray>Size:</gray> <white>" + p.width() + "x" + p.depth() + "</white>"
-                    + " <dark_gray>|</dark_gray> <gray>Price:</gray> <yellow>" + FormatUtil.escape(economy.format(p.price())) + "</yellow>"
-                    + " <dark_gray>|</dark_gray> <gray>Owner:</gray> <white>" + FormatUtil.escape(owner) + "</white>"));
+            String owner = p.isOwned() ? FormatUtil.truncate(p.ownerName(), 16) : "Available";
+            player.sendMessage(FormatUtil.mm("<gold><bold>━━ Plot " + FormatUtil.escape(FormatUtil.truncate(p.id(), 24)) + " ━━</bold></gold>"));
+            player.sendMessage(FormatUtil.mm("<gray>Size:</gray> <white>" + p.width() + "×" + p.depth()
+                    + "</white> <dark_gray>•</dark_gray> <gray>Price:</gray> <yellow>"
+                    + FormatUtil.escape(FormatUtil.truncate(economy.format(p.price()), 16)) + "</yellow>"));
+            player.sendMessage(FormatUtil.mm("<gray>Status:</gray> " + (p.isOwned()
+                    ? "<red>Owned by " + FormatUtil.escape(owner) + "</red>"
+                    : "<green>Available</green>")));
         } catch (SQLException ex) {
             player.sendMessage(msg("<red>Database error.</red>"));
         }
@@ -534,6 +669,7 @@ public final class ClasherCityPlugin extends JavaPlugin {
             player.sendMessage(msg("<red>City world is not loaded.</red>"));
             return;
         }
+        player.leaveVehicle();
         player.teleport(worldService.cityWorld().getSpawnLocation());
         player.sendMessage(msg("<green>Teleported to ClasherCity spawn.</green>"));
     }
@@ -644,9 +780,14 @@ public final class ClasherCityPlugin extends JavaPlugin {
     }
 
     public void closeTournament(CommandSender sender) throws SQLException {
-        if (db.phase() == Phase.RESULTS) {
+        Phase current = db.phase();
+        if (current == Phase.RESULTS) {
             sender.sendMessage(msg("<yellow>Results have already been finalized.</yellow>"));
             showResults(sender);
+            return;
+        }
+        if (current != Phase.BUILDING && current != Phase.VOTING) {
+            sender.sendMessage(msg("<red>Cannot close tournament from phase " + current + ". Advance to BUILDING or VOTING first.</red>"));
             return;
         }
         db.setPhase(Phase.RESULTS);
@@ -668,11 +809,15 @@ public final class ClasherCityPlugin extends JavaPlugin {
 
     public void judgeCommand(CommandSender sender, String[] args) throws SQLException {
         if (args.length < 3) {
-            sender.sendMessage(msg("<yellow>Usage: /clcity judge <add|remove> <player></yellow>"));
+            sender.sendMessage(msg("<yellow>Usage: /clcity judge \\<add|remove> \\<player></yellow>"));
             return;
         }
         String action = args[1].toLowerCase(Locale.ROOT);
-        OfflinePlayer target = Bukkit.getOfflinePlayer(args[2]);
+        OfflinePlayer target = resolveCachedPlayer(args[2]);
+        if (target == null) {
+            sender.sendMessage(msg("<red>Player '" + FormatUtil.escape(args[2]) + "' not found in server cache.</red>"));
+            return;
+        }
         String name = target.getName() == null ? args[2] : target.getName();
         if (action.equals("add")) {
             db.addJudge(target.getUniqueId(), name);
@@ -681,13 +826,13 @@ public final class ClasherCityPlugin extends JavaPlugin {
             db.removeJudge(target.getUniqueId());
             sender.sendMessage(msg("<yellow>Judge removed: " + FormatUtil.escape(name) + ".</yellow>"));
         } else {
-            sender.sendMessage(msg("<yellow>Usage: /clcity judge <add|remove> <player></yellow>"));
+            sender.sendMessage(msg("<yellow>Usage: /clcity judge \\<add|remove> \\<player></yellow>"));
         }
     }
 
     public void scoreCommand(CommandSender sender, String[] args) throws SQLException {
         if (args.length < 4) {
-            sender.sendMessage(msg("<yellow>Usage: /clcity score <plot> <category> <marks></yellow>"));
+            sender.sendMessage(msg("<yellow>Usage: /clcity score \\<plot> \\<category> \\<marks></yellow>"));
             return;
         }
         if (db.phase() != Phase.VOTING) {
@@ -707,6 +852,10 @@ public final class ClasherCityPlugin extends JavaPlugin {
             sender.sendMessage(msg("<red>Owned tournament entry not found.</red>"));
             return;
         }
+        if (!player.hasPermission("clashercity.admin") && plot.ownerUuid().equals(player.getUniqueId().toString())) {
+            player.sendMessage(msg("<red>You cannot score your own plot.</red>"));
+            return;
+        }
         String category = args[2].toLowerCase(Locale.ROOT);
         Map<String, Integer> categories = scoreCategories();
         Integer max = categories.get(category);
@@ -714,7 +863,13 @@ public final class ClasherCityPlugin extends JavaPlugin {
             sender.sendMessage(msg("<red>Valid categories: " + String.join(", ", categories.keySet()) + "</red>"));
             return;
         }
-        int score = Integer.parseInt(args[3]);
+        int score;
+        try {
+            score = Integer.parseInt(args[3]);
+        } catch (NumberFormatException ex) {
+            sender.sendMessage(msg("<red>Invalid number for marks: '" + FormatUtil.escape(args[3]) + "'.</red>"));
+            return;
+        }
         if (score < 0 || score > max) {
             sender.sendMessage(msg("<red>Marks for " + category + " must be between 0 and " + max + ".</red>"));
             return;
@@ -725,10 +880,16 @@ public final class ClasherCityPlugin extends JavaPlugin {
 
     public void winnerOverrideCommand(CommandSender sender, String[] args) throws SQLException {
         if (args.length < 3) {
-            sender.sendMessage(msg("<yellow>Usage: /clcity winner <1|2|3> <plot-id|auto></yellow>"));
+            sender.sendMessage(msg("<yellow>Usage: /clcity winner \\<1|2|3> \\<plot-id|auto></yellow>"));
             return;
         }
-        int rank = Integer.parseInt(args[1]);
+        int rank;
+        try {
+            rank = Integer.parseInt(args[1]);
+        } catch (NumberFormatException ex) {
+            sender.sendMessage(msg("<red>Rank must be 1, 2, or 3.</red>"));
+            return;
+        }
         if (rank < 1 || rank > 3) throw new IllegalArgumentException("Rank must be 1, 2, or 3.");
         String plotId = args[2];
         if (!plotId.equalsIgnoreCase("auto")) {
@@ -760,22 +921,50 @@ public final class ClasherCityPlugin extends JavaPlugin {
     }
 
     public void showResults(CommandSender sender) {
+        showResults(sender, 1);
+    }
+
+    public void showResults(CommandSender sender, int page) {
         try {
             List<ResultRow> results = calculateResults();
-            sender.sendMessage(FormatUtil.mm("<gold><bold>---- ClasherCity Leaderboard ----</bold></gold>"));
-            sender.sendMessage(FormatUtil.mm("<gray>Tournament:</gray> <white>" + FormatUtil.escape(db.tournamentName())
-                    + "</white> <dark_gray>|</dark_gray> <gray>Phase:</gray> <yellow>" + db.phase() + "</yellow>"));
+            sender.sendMessage(FormatUtil.mm("<gold><bold>━━ ClasherCity Standings ━━</bold></gold>"));
+            sender.sendMessage(FormatUtil.mm("<gray>Event:</gray> <white>"
+                    + FormatUtil.escape(FormatUtil.truncate(db.tournamentName(), 24))
+                    + "</white> <dark_gray>•</dark_gray> <yellow>" + db.phase() + "</yellow>"));
             if (results.isEmpty()) {
                 sender.sendMessage(FormatUtil.mm("<red>No tournament plot entries yet.</red>"));
                 return;
             }
-            for (int i = 0; i < results.size(); i++) {
+            int perPage = 10;
+            int maxPages = Math.max(1, (results.size() + perPage - 1) / perPage);
+            int safePage = Math.max(1, Math.min(page, maxPages));
+            int start = (safePage - 1) * perPage;
+            int end = Math.min(start + perPage, results.size());
+            for (int i = start; i < end; i++) {
                 ResultRow r = results.get(i);
-                sender.sendMessage(FormatUtil.mm("<yellow>#" + (i + 1) + "</yellow> <white>" + FormatUtil.escape(r.ownerName())
-                        + "</white> <gray>(" + FormatUtil.escape(r.plotId()) + ")</gray> <dark_gray>-</dark_gray> <green>"
-                        + String.format(Locale.US, "%.2f", r.finalScore()) + "</green> <gray>| votes " + r.votes()
-                        + " | judge " + String.format(Locale.US, "%.1f", r.judgeScore()) + "</gray>"));
+                int rank = i + 1;
+                String rankColor = switch (rank) {
+                    case 1 -> "<gold>";
+                    case 2 -> "<white>";
+                    case 3 -> "<#CD7F32>";
+                    default -> "<yellow>";
+                };
+                String closeRank = switch (rank) {
+                    case 1 -> "</gold>";
+                    case 2 -> "</white>";
+                    case 3 -> "</#CD7F32>";
+                    default -> "</yellow>";
+                };
+                String owner = FormatUtil.truncate(r.ownerName(), 14);
+                String plotId = FormatUtil.truncate(r.plotId(), 10);
+                sender.sendMessage(FormatUtil.mm(rankColor + "#" + rank + closeRank
+                        + " <white>" + FormatUtil.escape(owner) + "</white>"
+                        + " <gray>(" + FormatUtil.escape(plotId) + ")</gray>"
+                        + " <dark_gray>•</dark_gray> <green>" + String.format(Locale.US, "%.1f", r.finalScore()) + "</green>"
+                        + " <gray>(" + r.votes() + "v/" + String.format(Locale.US, "%.0f", r.judgeScore()) + "j)</gray>"));
             }
+            sender.sendMessage(FormatUtil.mm("<gray>Page</gray> <white>" + safePage + "/" + maxPages
+                    + "</white> <dark_gray>•</dark_gray> <aqua>/buildtop \\<page></aqua>"));
         } catch (SQLException ex) {
             sender.sendMessage(msg("<red>Could not calculate results.</red>"));
         }
@@ -785,12 +974,14 @@ public final class ClasherCityPlugin extends JavaPlugin {
         String[] paths = {"rewards.first-commands", "rewards.second-commands", "rewards.third-commands"};
         for (int i = 0; i < Math.min(3, results.size()); i++) {
             ResultRow row = results.get(i);
+            UUID ownerId = UUID.fromString(row.ownerUuid());
             List<String> cmds = getConfig().getStringList(paths[i]);
             if (cmds.isEmpty()) {
-                getLogger().warning("No reward commands configured for rank " + (i + 1) + ". Set " + paths[i] + " in config.yml.");
+                db.queueRewardWithStatus(ownerId, row.ownerName(), i + 1, row.plotId(), "REVIEW");
+                getLogger().warning("No reward commands configured for rank " + (i + 1)
+                        + ". Marked REVIEW in reward_queue; configure " + paths[i] + " and use /clcity reward retry " + row.ownerName() + ".");
                 continue;
             }
-            UUID ownerId = UUID.fromString(row.ownerUuid());
             db.queueReward(ownerId, row.ownerName(), i + 1, row.plotId());
             Player online = Bukkit.getPlayer(ownerId);
             if (online != null) deliverPendingRewards(online);
@@ -844,13 +1035,17 @@ public final class ClasherCityPlugin extends JavaPlugin {
             queueAndDeliverRewards(calculateResults());
             sender.sendMessage(msg("<green>Configured rewards queued/dispatched for the current leaderboard.</green>"));
         } else if (args.length >= 3 && args[1].equalsIgnoreCase("retry")) {
-            OfflinePlayer target = Bukkit.getOfflinePlayer(args[2]);
+            OfflinePlayer target = resolveCachedPlayer(args[2]);
+            if (target == null) {
+                sender.sendMessage(msg("<red>Player '" + FormatUtil.escape(args[2]) + "' not found in server cache.</red>"));
+                return;
+            }
             int count = db.resetRewardsForRetry(target.getUniqueId());
             sender.sendMessage(msg("<yellow>Pending/review reward records reset: " + count + ". Verify no reward was already granted before retrying.</yellow>"));
             Player online = Bukkit.getPlayer(target.getUniqueId());
             if (online != null && count > 0) deliverPendingRewards(online);
         } else {
-            sender.sendMessage(msg("<yellow>Usage: /clcity reward <distribute|retry <player>></yellow>"));
+            sender.sendMessage(msg("<yellow>Usage: /clcity reward \\<distribute|retry \\<player>></yellow>"));
         }
     }
 }
