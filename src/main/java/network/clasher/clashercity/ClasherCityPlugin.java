@@ -46,6 +46,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 /**
  * ClasherCity entry point — city plot sales, WorldGuard protection, physical & GUI maps,
@@ -713,11 +714,19 @@ public final class ClasherCityPlugin extends JavaPlugin {
 
     public boolean isEligibleVoter(Player player) {
         int minimumMinutes = getConfig().getInt("voting.minimum-playtime-minutes", 0);
+        return isPlaytimeEligible(player, minimumMinutes, getLogger());
+    }
+
+    static boolean isPlaytimeEligible(Player player, int minimumMinutes, Logger logger) {
         if (minimumMinutes <= 0) return true;
+        if (player == null) return false;
         try {
             return player.getStatistic(Statistic.PLAY_ONE_MINUTE) / 1200 >= minimumMinutes;
         } catch (Exception ex) {
-            return true;
+            if (logger != null) {
+                logger.warning("Failed to check voter playtime statistic: " + ex.getMessage());
+            }
+            return false;
         }
     }
 

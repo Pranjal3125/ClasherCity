@@ -5,18 +5,25 @@ import network.clasher.clashercity.model.Phase;
 import network.clasher.clashercity.model.Plot;
 import network.clasher.clashercity.storage.CityDatabase;
 import network.clasher.clashercity.util.FormatUtil;
+import org.bukkit.Statistic;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.bukkit.map.MapView;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -155,5 +162,73 @@ final class ClasherCityCoreLogicTest {
                 + " <dark_gray>•</dark_gray> <green>" + String.format(Locale.US, "%.1f", 100.0) + "</green>"
                 + " <gray>(999v/100j)</gray>";
         assertTrue(FormatUtil.visibleLength(row) <= 54, "Leaderboard row > 54 visible chars: " + FormatUtil.visibleLength(row));
+    }
+
+    private static Player playerWithPlaytime(Integer ticks, RuntimeException error) {
+        return (Player) Proxy.newProxyInstance(
+                Player.class.getClassLoader(),
+                new Class<?>[]{Player.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getStatistic".equals(name) && args != null && args.length == 1 && args[0] == Statistic.PLAY_ONE_MINUTE) {
+                        if (error != null) {
+                            throw error;
+                        }
+                        return ticks != null ? ticks : 0;
+                    }
+                    if ("equals".equals(name) && args != null && args.length == 1) {
+                        return proxy == args[0];
+                    }
+                    if ("hashCode".equals(name)) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if ("toString".equals(name)) {
+                        return "TestPlayerProxy";
+                    }
+                    throw new UnsupportedOperationException("Unexpected method: " + name);
+                }
+        );
+    }
+
+    @Test
+    void playtimeEligibilityEnforcesThresholdAndFailsClosed() {
+        Player throwingPlayer = playerWithPlaytime(null, new IllegalStateException("stats unavailable"));
+        assertTrue(ClasherCityPlugin.isPlaytimeEligible(null, 0, null));
+        assertTrue(ClasherCityPlugin.isPlaytimeEligible(null, -5, null));
+        assertTrue(ClasherCityPlugin.isPlaytimeEligible(throwingPlayer, 0, null));
+        assertTrue(ClasherCityPlugin.isPlaytimeEligible(throwingPlayer, -1, null));
+
+        assertFalse(ClasherCityPlugin.isPlaytimeEligible(null, 1, null));
+
+        Player belowThreshold = playerWithPlaytime(1199, null);
+        assertFalse(ClasherCityPlugin.isPlaytimeEligible(belowThreshold, 1, null));
+
+        Player exactThreshold = playerWithPlaytime(1200, null);
+        assertTrue(ClasherCityPlugin.isPlaytimeEligible(exactThreshold, 1, null));
+
+        Logger logger = Logger.getLogger("ClasherCityPlaytimeTest");
+        logger.setUseParentHandlers(false);
+        List<String> warnings = new ArrayList<>();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                warnings.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(capture);
+        try {
+            assertFalse(ClasherCityPlugin.isPlaytimeEligible(throwingPlayer, 1, logger));
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.getFirst().contains("stats unavailable"));
+            assertFalse(ClasherCityPlugin.isPlaytimeEligible(throwingPlayer, 1, null));
+        } finally {
+            logger.removeHandler(capture);
+        }
     }
 }
