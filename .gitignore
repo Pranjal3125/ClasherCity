@@ -1,6 +1,18 @@
+# Maven
 target/
+*.class
+dependency-reduced-pom.xml
+
+# IDEs
 .idea/
 .vscode/
 *.iml
+.classpath
+.project
+.settings/
+
+# OS & logs
 .DS_Store
+Thumbs.db
+desktop.ini
 *.log
